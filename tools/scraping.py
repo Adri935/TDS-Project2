@@ -1,0 +1,153 @@
+"""Web scraping tool using Playwright."""
+import logging
+from typing import List, Dict, Any, Optional
+from urllib.parse import urljoin
+from bs4 import BeautifulSoup
+from playwright.async_api import Page
+
+from tools.base import BaseTool, ToolResult
+
+logger = logging.getLogger(__name__)
+
+
+class ScrapingTool(BaseTool):
+    """Tool for scraping web pages using Playwright."""
+    
+    def __init__(self, page: Optional[Page] = None):
+        """
+        Initialize the scraping tool.
+        
+        Args:
+            page: Optional Playwright page instance (if already initialized)
+        """
+        self.page = page
+    
+    @property
+    def name(self) -> str:
+        return "scrape_page"
+    
+    @property
+    def description(self) -> str:
+        return "Scrape a web page to extract text, links, and audio sources"
+    
+    async def execute(
+        self,
+        url: str,
+        extract_audio: bool = True,
+        extract_links: bool = True
+    ) -> ToolResult:
+        """
+        Scrape a web page and extract content.
+        
+        Args:
+            url: URL to scrape
+            extract_audio: Whether to extract audio sources
+            extract_links: Whether to extract links
+            
+        Returns:
+            ToolResult with extracted data
+        """
+        if not self.page:
+            return ToolResult(
+                success=False,
+                error="Page instance not initialized"
+            )
+        
+        try:
+            logger.info(f"Scraping page: {url}")
+            
+            # Navigate to the page if not already there or if it's a new URL
+            if self.page.url != url:
+                await self.page.goto(url, timeout=60000)
+            
+            # Wait for network idle to ensure dynamic content loads
+            try:
+                await self.page.wait_for_load_state("networkidle", timeout=10000)
+            except Exception:
+                logger.warning("Network idle timeout, proceeding with current content")
+
+            # Get HTML content
+            html_content = await self.page.content()
+            soup = BeautifulSoup(html_content, 'html.parser')
+            
+            # Extract text content
+            text_content = soup.get_text(separator='\n', strip=True)
+            
+            # Extract links
+            links = []
+            if extract_links:
+                for a in soup.find_all('a', href=True):
+                    link_text = a.get_text(strip=True)
+                    href = a['href']
+                    # Resolve relative URLs
+                    if not href.startswith('http'):
+                        href = urljoin(url, href)
+                    links.append({
+                        "text": link_text,
+                        "href": href
+                    })
+            
+            # Extract audio sources
+            audio_sources = []
+            if extract_audio:
+                # Check audio tags
+                for audio in soup.find_all('audio'):
+                    if audio.get('src'):
+                        src = audio['src']
+                        if not src.startswith('http'):
+                            src = urljoin(url, src)
+                        audio_sources.append(src)
+                    
+                    # Check source tags within audio
+                    for source in audio.find_all('source', src=True):
+                        src = source['src']
+                        if not src.startswith('http'):
+                            src = urljoin(url, src)
+                        audio_sources.append(src)
+            
+            data = {
+                "text": text_content,
+                "links": links,
+                "audio_sources": audio_sources,
+                "url": url
+            }
+            
+            logger.info(f"Scraping successful: {len(links)} links, {len(audio_sources)} audio sources")
+            return ToolResult(
+                success=True,
+                data=data,
+                metadata={
+                    "link_count": len(links),
+                    "audio_count": len(audio_sources)
+                }
+            )
+            
+        except Exception as e:
+            logger.error(f"Scraping failed: {e}")
+            return ToolResult(
+                success=False,
+                error=f"Scraping failed: {str(e)}"
+            )
+    
+    def get_schema(self):
+        """Return the schema for this tool."""
+        return {
+            "name": self.name,
+            "description": self.description,
+            "parameters": {
+                "url": {
+                    "type": "string",
+                    "description": "URL of the page to scrape"
+                },
+                "extract_audio": {
+                    "type": "boolean",
+                    "description": "Whether to extract audio sources",
+                    "default": True
+                },
+                "extract_links": {
+                    "type": "boolean",
+                    "description": "Whether to extract links",
+                    "default": True
+                }
+            }
+        }
