@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+playwright
+pandas
+requests
+python-dotenv
+beautifulsoup4
+openai
+httpx
+pydantic
