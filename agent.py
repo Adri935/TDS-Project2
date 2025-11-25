@@ -13,7 +13,7 @@ from agno.models.openai import OpenAIChat
 
 from models import QuizState, TaskResult
 from sandbox import Sandbox
-from tools.agno_tools import SandboxTools, ScrapingTools
+from tools.agno_tools import SandboxTools, ScrapingTools, TranscriptionTools
 from tools.scraping import ScrapingTool
 
 logger = logging.getLogger(__name__)
@@ -35,6 +35,7 @@ class QuizAgent:
         self.page: Optional[Page] = None
         self.scraping_tool: Optional[ScrapingTool] = None
         self.scraping_tools: Optional[ScrapingTools] = None
+        self.transcription_tools: Optional[TranscriptionTools] = None
         
         # Initialize Agno Agent (will be fully set up in start() when loop is available)
         self.agno_agent = None
@@ -49,6 +50,7 @@ class QuizAgent:
         # Initialize Agno tools
         self.scraping_tool = ScrapingTool(self.page)
         self.scraping_tools = ScrapingTools()
+        self.transcription_tools = TranscriptionTools()
         
         # Initialize Agno Agent
         api_key = os.getenv("AIPROXY_TOKEN")
@@ -61,7 +63,7 @@ class QuizAgent:
         self.agno_agent = Agent(
             model=model,
             description="You are an expert quiz solver. You can analyze data, run python code, and find answers.",
-            tools=[self.sandbox_tools.execute_python, self.scraping_tools.scrape_page],
+            tools=[self.sandbox_tools.execute_python, self.scraping_tools.scrape_page, self.transcription_tools.transcribe_audio],
             # output_schema=TaskResult,  <-- REMOVED to allow ReAct loop
             instructions="""
             You are a quiz solver agent.
@@ -71,15 +73,19 @@ class QuizAgent:
             
             **TOOLS**
             - `scrape_page(url)`: Scrape a web page to extract text, links, and audio sources. REQUIRED for finding hidden answers on linked pages.
+            - `transcribe_audio(url)`: Transcribe audio from a URL. REQUIRED if the page contains an audio file.
             - `execute_python(code)`: Run Python code in the sandbox. Useful for data analysis, math, or processing CSVs.
             
             **STRATEGY**
             1. **Analyze**: Read the content to understand the problem.
             2. **Hidden Info**: If the task requires finding hidden info or checking another page, **YOU MUST use `scrape_page(url)`** on the relevant link. Do not guess.
-            3. **Data Analysis**: If the task requires math or processing data (like a CSV), use `execute_python` to write a script.
+            3. **Audio**: If there is an audio file, **YOU MUST use `transcribe_audio(url)`** to get the text instructions.
+            4. **Data Analysis**: If the task requires math or processing data (like a CSV), use `execute_python` to write a script.
                - You can use `requests` to download files.
                - You can use `pandas` and `numpy`.
-            4. **Direct Answer**: If the answer is directly in the text, just provide it.
+               - **CRITICAL**: If the CSV is just a list of numbers, use `pd.read_csv(..., header=None)` so you don't lose the first row.
+               - **CRITICAL**: Do NOT print the entire dataframe. It will be truncated. Calculate the answer IN PYTHON and print ONLY the result.
+            5. **Direct Answer**: If the answer is directly in the text, just provide it.
             
             **OUTPUT**
             When you have the final answer, return a JSON object with the following structure:
@@ -139,7 +145,7 @@ class QuizAgent:
                         state.current_url = next_url
                         state.attempts = 0
                     else:
-                        logger.info("No next URL. Quiz completed or failed.")
+                        logger.info("No next URL. Quiz completed.")
                         break
                         
                 except Exception as e:
@@ -282,7 +288,7 @@ class QuizAgent:
         links_str = "\n".join([f"- [{l['text']}]({l['href']})" for l in page_data['links']])
         audio_msg = ""
         if page_data['audio_sources']:
-             audio_msg = f"\nAUDIO URL: {page_data['audio_sources'][0]}\n(You can transcribe this if needed, or if you have tools)"
+             audio_msg = f"\nAUDIO URL: {page_data['audio_sources'][0]}\n(Use `transcribe_audio` on this URL to get the instructions)"
         
         return f"""
         Current Page URL: {page_data['url']}
@@ -303,9 +309,11 @@ class QuizAgent:
         2. **Tools**: You have tools for:
            - `scrape_page(url)`: Scraping web pages (REQUIRED for hidden answers).
            - `execute_python(code)`: Executing Python code for data analysis/math.
+           - `transcribe_audio(audio_url)`: Transcribing audio from a given URL.
         
         3. **Strategy**:
            - If the task requires finding hidden info, **scrape the linked page** using `scrape_page`.
+           - If the task involves audio, **transcribe it** using `transcribe_audio`.
            - If the task requires math or data analysis (e.g. CSV), use `execute_python` to write a script.
            - If the task is simple, you can solve it directly.
         
