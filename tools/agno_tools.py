@@ -2,7 +2,9 @@
 from agno.agent import Agent
 from agno.tools import Toolkit
 from sandbox import Sandbox
+from sandbox import Sandbox
 import json
+from typing import Optional
 
 class SandboxTools(Toolkit):
     """Tools for executing code in the sandbox."""
@@ -16,18 +18,23 @@ class SandboxTools(Toolkit):
             ]
         )
 
-    def execute_python(self, code: str) -> str:
+    def execute_python(self, code: str, dependencies: Optional[list[str]] = None) -> str:
         """
         Execute Python code and return the output.
         
         Args:
             code: The Python code to execute.
+            dependencies: Optional list of pip packages to install (e.g. ["scipy", "qrcode"]).
             
         Returns:
             JSON string containing stdout, stderr, and success status.
         """
-        # Run synchronously using exec()
-        result = self.sandbox.execute_python_exec(code)
+        if dependencies:
+            # Run using uv run in subprocess (now synchronous)
+            result = self.sandbox.execute_python(code, dependencies)
+        else:
+            # Run synchronously using exec() (faster, no overhead)
+            result = self.sandbox.execute_python_exec(code)
         
         return json.dumps({
             "success": result.success,
@@ -44,7 +51,8 @@ class ScrapingTools(Toolkit):
         super().__init__(
             name="Scraping Tools",
             tools=[
-                self.scrape_page
+                self.scrape_page,
+                self.execute_javascript
             ]
         )
 
@@ -69,8 +77,22 @@ class ScrapingTools(Toolkit):
                 with sync_playwright() as p:
                     browser = p.chromium.launch(headless=True)
                     page = browser.new_page()
+                    
+                    # Capture console logs
+                    console_logs = []
+                    def console_handler(msg):
+                        console_logs.append(f"[{msg.type}] {msg.text}")
+                    page.on("console", console_handler)
+                    
                     page.goto(url)
-                    page.wait_for_load_state("networkidle")
+                    try:
+                        page.wait_for_load_state("networkidle", timeout=10000)
+                    except Exception:
+                        pass
+                        
+                    # Wait for delayed logs
+                    page.wait_for_timeout(2000)
+                    
                     html_content = page.content()
                     browser.close()
 
@@ -93,7 +115,8 @@ class ScrapingTools(Toolkit):
                         "url": url,
                         "text": text_content,
                         "links": links,
-                        "audio_sources": audio_sources
+                        "audio_sources": audio_sources,
+                        "console_logs": console_logs
                     }
                     result["success"] = True
             except Exception as e:
@@ -108,6 +131,52 @@ class ScrapingTools(Toolkit):
         
         if not result.get("success"):
             return f"Error scraping page: {result.get('error')}"
+            
+        return json.dumps(result["data"])
+
+    def execute_javascript(self, code: str, url: str = None) -> str:
+        """
+        Execute JavaScript code on a page.
+        
+        Args:
+            code: The JavaScript code to execute.
+            url: Optional URL to navigate to before executing.
+            
+        Returns:
+            The result of the execution.
+        """
+        from playwright.sync_api import sync_playwright
+        import threading
+        
+        result = {}
+        
+        def run_playwright():
+            try:
+                with sync_playwright() as p:
+                    browser = p.chromium.launch(headless=True)
+                    page = browser.new_page()
+                    if url:
+                        page.goto(url)
+                        page.wait_for_load_state("networkidle")
+                    
+                    # Execute JS
+                    # We wrap in a try-catch in JS to ensure we get errors
+                    js_result = page.evaluate(code)
+                    
+                    browser.close()
+                    
+                    result["success"] = True
+                    result["data"] = js_result
+            except Exception as e:
+                result["success"] = False
+                result["error"] = str(e)
+
+        thread = threading.Thread(target=run_playwright)
+        thread.start()
+        thread.join()
+        
+        if not result.get("success"):
+            return f"Error executing JavaScript: {result.get('error')}"
             
         return json.dumps(result["data"])
 
@@ -170,3 +239,67 @@ class TranscriptionTools(Toolkit):
             
         except Exception as e:
             return f"Error transcribing audio: {str(e)}"
+
+class ImageAnalysisTools(Toolkit):
+    """Tool for analyzing images using Gemini 2.0 Flash."""
+    
+    def __init__(self):
+        super().__init__(
+            name="Image Analysis Tools",
+            tools=[
+                self.analyze_image
+            ]
+        )
+
+    def analyze_image(self, image_path: str = "screenshot.png", query: str = "What is in this image?") -> str:
+        """
+        Analyze an image file using Gemini 2.0 Flash.
+        
+        Args:
+            image_path: Path to the image file (default: "screenshot.png").
+            query: Question to ask about the image (default: "What is in this image?").
+            
+        Returns:
+            The analysis result.
+        """
+        import base64
+        import os
+        from openai import OpenAI
+        
+        try:
+            if not os.path.exists(image_path):
+                return f"Error: Image file '{image_path}' not found."
+                
+            with open(image_path, "rb") as image_file:
+                base64_image = base64.b64encode(image_file.read()).decode('utf-8')
+            
+            api_key = os.getenv("AIPROXY_TOKEN")
+            if not api_key:
+                return "Error: AIPROXY_TOKEN not set"
+                
+            client = OpenAI(
+                base_url="https://aipipe.org/openrouter/v1",
+                api_key=api_key,
+            )
+            
+            response = client.chat.completions.create(
+                model="google/gemini-2.0-flash-lite-001",
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": query},
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": f"data:image/png;base64,{base64_image}"
+                                }
+                            }
+                        ]
+                    }
+                ]
+            )
+            return response.choices[0].message.content
+            
+        except Exception as e:
+            return f"Error analyzing image: {str(e)}"

@@ -34,7 +34,7 @@ class Sandbox:
         """
         self.timeout = timeout
     
-    async def execute_python(
+    def execute_python(
         self,
         code: str,
         dependencies: Optional[List[str]] = None
@@ -128,6 +128,8 @@ class Sandbox:
         import numpy as np
         import requests
         
+        import hashlib
+        
         logger.info("Executing Python code via exec()...")
         
         # Capture stdout
@@ -140,7 +142,8 @@ class Sandbox:
             "pd": pd,
             "np": np,
             "requests": requests,
-            "io": io
+            "io": io,
+            "hashlib": hashlib
         }
         
         try:
