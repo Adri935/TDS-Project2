@@ -20,7 +20,7 @@ graph TD
     B --> C[Navigate to Quiz URL];
     C --> D{Page Loaded?};
     D -- Yes --> E[Scrape Page Content];
-    E --> F[Analyze Content (LLM)];
+    E --> F["Analyze Content (LLM)"];
     F --> G{Need Tools?};
     G -- Yes --> H[Execute Tools];
     H --> H1[Python Code];
