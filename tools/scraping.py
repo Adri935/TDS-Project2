@@ -58,8 +58,25 @@ class ScrapingTool(BaseTool):
             
             # Capture console logs
             console_logs = []
-            def console_handler(msg):
-                console_logs.append(f"[{msg.type}] {msg.text}")
+            async def console_handler(msg):
+                log_entry = f"[{msg.type}] {msg.text}"
+                
+                # Try to get full object details if available
+                if msg.args:
+                    try:
+                        args_data = []
+                        for arg in msg.args:
+                            try:
+                                val = await arg.json_value()
+                                args_data.append(str(val))
+                            except:
+                                args_data.append(str(arg))
+                        if args_data:
+                            log_entry += f" Full Args: {' '.join(args_data)}"
+                    except Exception:
+                        pass
+                
+                console_logs.append(log_entry)
             
             self.page.on("console", console_handler)
 
@@ -80,6 +97,12 @@ class ScrapingTool(BaseTool):
                 # Get HTML content
                 html_content = await self.page.content()
                 soup = BeautifulSoup(html_content, 'html.parser')
+                
+                # Flatten code blocks to ensure URLs are continuous
+                for code in soup.find_all('code'):
+                    for br in code.find_all('br'):
+                        br.replace_with('\n')
+                    code.string = code.get_text(separator='', strip=False)
                 
                 # Extract text content
                 text_content = soup.get_text(separator='\n', strip=True)
@@ -130,7 +153,9 @@ class ScrapingTool(BaseTool):
                     screenshot_bytes = await self.page.screenshot(full_page=True)
                     
                     # Save to file
-                    screenshot_path = "screenshot.png"
+                    import os
+                    data_dir = os.getenv("DATA_DIR", ".")
+                    screenshot_path = os.path.join(data_dir, "screenshot.png")
                     with open(screenshot_path, "wb") as f:
                         f.write(screenshot_bytes)
                     

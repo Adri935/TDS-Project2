@@ -46,6 +46,10 @@ async def run_quiz(request: Request, background_tasks: BackgroundTasks):
     
     return {"message": "Quiz started", "status": "processing"}
 
+@app.head("/health")
+async def health_check():
+    return {"status": "ok", "message": "AI Quiz Agent is running"}
+
 @app.get("/")
 async def root():
-    return {"message": "Pydantic AI Quiz Agent is running"}
+    return {"message": "AI Quiz Agent is running"}

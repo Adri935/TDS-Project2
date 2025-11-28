@@ -17,4 +17,7 @@ dependencies = [
     "pydantic",
     "agno",
     "numpy",
+    "pypdf",
+    "duckdb",
+    "pillow",
 ]

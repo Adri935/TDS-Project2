@@ -129,6 +129,8 @@ class Sandbox:
         import requests
         
         import hashlib
+        import duckdb
+        from PIL import Image
         
         logger.info("Executing Python code via exec()...")
         
@@ -143,11 +145,13 @@ class Sandbox:
             "np": np,
             "requests": requests,
             "io": io,
-            "hashlib": hashlib
+            "hashlib": hashlib,
+            "duckdb": duckdb,
+            "Image": Image
         }
         
         try:
-            exec(code, {}, local_scope)
+            exec(code, {"__name__": "__main__"}, local_scope)
             output = redirected_output.getvalue()
             return ExecutionResult(
                 success=True,

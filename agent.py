@@ -16,6 +16,8 @@ from sandbox import Sandbox
 from tools.agno_tools import SandboxTools, ScrapingTools, TranscriptionTools, ImageAnalysisTools
 from tools.scraping import ScrapingTool
 from tools.history_tools import HistoryTools
+from tools.file_tools import FileTools
+from tools.llm_tools import LLMTools
 from history import HistoryManager
 
 logger = logging.getLogger(__name__)
@@ -41,6 +43,8 @@ class QuizAgent:
         self.execute_javascript: Optional[ExecuteJavaScript] = None
         self.transcription_tools: Optional[TranscriptionTools] = None
         self.image_analysis_tools: Optional[ImageAnalysisTools] = None
+        self.file_tools: Optional[FileTools] = None
+        self.llm_tools: Optional[LLMTools] = None
         self.history_tools: Optional[HistoryTools] = None
         self.history_manager: Optional[HistoryManager] = None
         
@@ -60,8 +64,13 @@ class QuizAgent:
         self.execute_javascript = ScrapingTools()
         self.transcription_tools = TranscriptionTools()
         self.image_analysis_tools = ImageAnalysisTools()
+        self.file_tools = FileTools()
+        self.llm_tools = LLMTools()
         self.history_tools = HistoryTools()
         self.history_manager = HistoryManager()
+        
+        # Set DATA_DIR for file storage
+        os.environ["DATA_DIR"] = "/tmp"
         
         # Initialize Agno Agent
         api_key = os.getenv("AIPROXY_TOKEN")
@@ -72,38 +81,64 @@ class QuizAgent:
             temperature=0.2
         )
         
+        # Backup Model
+        backup_model = OpenAIChat(
+            id="google/gemini-2.0-flash-001",
+            base_url="https://aipipe.org/openrouter/v1",
+            api_key=api_key,
+            temperature=0.2
+        )
+        
+        tools_list = [
+            self.sandbox_tools.execute_python, 
+            self.scraping_tools.scrape_page, 
+            self.transcription_tools.transcribe_audio, 
+            self.image_analysis_tools.analyze_image, 
+            self.history_tools.search_history, 
+            self.execute_javascript.execute_javascript,
+            self.file_tools.read_pdf,
+            self.file_tools.read_zip,
+            self.llm_tools.ask_llm
+        ]
+        
         self.agno_agent = Agent(
             model=model,
             description="You are an expert quiz solver. You can analyze data, run python code, and find answers.",
-            tools=[self.sandbox_tools.execute_python, self.scraping_tools.scrape_page, self.transcription_tools.transcribe_audio, self.image_analysis_tools.analyze_image, self.history_tools.search_history, self.execute_javascript.execute_javascript],
-            # output_schema=TaskResult,  <-- REMOVED to allow ReAct loop
-            instructions="""
+            tools=tools_list,
+            instructions=self._get_instructions(),
+            markdown=True,
+            debug_mode=True,
+        )
+        
+        self.backup_agno_agent = Agent(
+            model=backup_model,
+            description="You are an expert quiz solver. You can analyze data, run python code, and find answers.",
+            tools=tools_list,
+            instructions=self._get_instructions(),
+            markdown=True,
+            debug_mode=True,
+        )
+
+    def _get_instructions(self):
+        return """
             You are a quiz solver agent.
             
             **GOAL**
             Solve the task on the current page.
             
             **TOOLS**
-            - `scrape_page(url)`: Scrape a web page to extract text, links, and audio sources. REQUIRED for finding hidden answers on linked pages.
-            - `execute_javascript(code)`: Execute JavaScript code in the sandbox for finding hidden answers on linked pages.
-            - `transcribe_audio(url)`: Transcribe audio from a URL. REQUIRED if the page contains an audio file.
-            - `analyze_image(image_path, query)`: Analyze an image/screenshot. REQUIRED if the page content is in an image or canvas. Default path is "screenshot.png".
-            - `execute_python(code)`: Run Python code in the sandbox. Useful for data analysis, math, or processing CSVs.
-            - `search_history(query)`: Search previous quiz questions and answers. Use this if the current task seems related to a previous one. Search query is the URL of the previous quiz page.
-            
-            **STRATEGY**
-            1. **Analyze**: Read the content to understand the problem. Be smart. Read console logs if available as sometimes they directly give the answer.
-            2. **Hidden Info**: 
-               - If the task requires finding hidden info or checking another page, **YOU MUST use `scrape_page(url)`** on the relevant link. Do not guess.
-               - **NEVER guess content from a link. You MUST use `scrape_page(url)` to read it.**
-               - Before answering, explicitly state: "I need to check [URL] so I will use scrape_page".
                - For quizzes involving secret codes, return the code EXACTLY how it is (or changed as per the instructions). Do not add any extra characters or spaces.
-            3. **Audio/Image**: 
                - If there is an audio file, **YOU MUST use `transcribe_audio(url)`**.
                - If there is a screenshot available (check page content), **YOU MUST use `analyze_image()`** to see the question.
+               - If there is a history link, **YOU MUST use `search_history(query)`** and use the previous quiz url you need to search for as the query.
+               - If there is a PDF link, **YOU MUST use `read_pdf(url)`**.
+               - If there is a ZIP link, **YOU MUST use `read_zip(url)`**.
+               - If there is an embeddings link, try to use `ask_llm(prompt, model)` with an appropriate cheap model from openrouter.
             4. **Data Analysis**: If the task requires math or processing data (like a CSV), use `execute_python` to write a script. DO NOT TRY TO GUESS RANDOMLY.
-               - You can use `requests` to download files.
+               - You can use `requests` to download files. **ALWAYS save downloaded files to `/tmp` (e.g., `/tmp/data.csv`).**
                - You can use `pandas` and `numpy`.
+               - You can use `duckdb` for SQL queries on Parquet/CSV files.
+               - You can use `PIL.Image` for image processing.
                - **CRITICAL**: If the CSV is just a list of numbers, use `pd.read_csv(..., header=None)` so you don't lose the first row.
                - **CRITICAL**: Do NOT print the entire dataframe. It will be truncated. Calculate the answer IN PYTHON and print ONLY the result.
             5. **Direct Answer**: If the answer is directly in the text, just provide it. 
@@ -117,10 +152,7 @@ class QuizAgent:
                 "reasoning": "brief explanation"
             }
             If submission url is not available, use https://tds-llm-analysis.s-anand.net/submit to submit.
-            """,
-            markdown=True,
-            debug_mode=True,
-        )
+            """
     
     async def stop(self):
         """Clean up browser resources."""
@@ -151,14 +183,15 @@ class QuizAgent:
             
             while state.current_url:
                 logger.info(f"Solving question at: {state.current_url}")
+                state.total_questions += 1
                 
-                # Navigate
-                try:
-                    await self.page.goto(state.current_url, timeout=60000)
-                    await self.page.wait_for_load_state("networkidle")
-                except Exception as e:
-                    logger.error(f"Failed to load page: {e}")
-                    return {"status": "error", "detail": str(e)}
+                # Navigate - Removed to allow ScrapingTool to handle navigation and capture console logs
+                # try:
+                #     await self.page.goto(state.current_url, timeout=60000)
+                #     await self.page.wait_for_load_state("networkidle")
+                # except Exception as e:
+                #     logger.error(f"Failed to load page: {e}")
+                #     return {"status": "error", "detail": str(e)}
                 
                 # Solve
                 try:
@@ -168,7 +201,9 @@ class QuizAgent:
                         state.current_url = next_url
                         state.attempts = 0
                     else:
-                        logger.info("No next URL. Quiz completed.")
+                        logger.info(f"No next URL. Quiz completed. Final Score: {state.score}/{state.total_questions}")
+                        state.score = 0 # Reset score
+                        state.total_questions = 0 # Reset total
                         break
                         
                 except Exception as e:
@@ -190,6 +225,8 @@ class QuizAgent:
         
         start_time = time.time()
         
+        extracted_submit_url = None
+        
         for attempt in range(state.max_attempts):
             state.attempts = attempt + 1
             logger.info(f"Attempt {attempt + 1}/{state.max_attempts}")
@@ -197,6 +234,11 @@ class QuizAgent:
             # Check if we have enough time for this attempt (except the first one)
             elapsed_time = time.time() - start_time
             remaining_time = 180 - elapsed_time
+            
+            # User requested timeout at 160s (remaining < 20s)
+            if elapsed_time > 160:
+                logger.warning(f"Timeout reached ({elapsed_time:.2f}s). Stopping attempts.")
+                break
             
             if attempt > 0 and remaining_time < 20:
                 logger.warning(f"Insufficient time for reattempt ({remaining_time:.2f}s left). Stopping attempts.")
@@ -218,7 +260,7 @@ class QuizAgent:
                     logger.info(f"Found audio: {audio_url}")
                 
                 # Build Prompt
-                prompt = self._build_prompt(page_data)
+                prompt = self._build_prompt(page_data, state)
                 
                 elapsed_time = time.time() - start_time
                 logger.info(f"Time elapsed: {elapsed_time:.2f}s")
@@ -226,14 +268,57 @@ class QuizAgent:
                 # Call Agno Agent
                 logger.info("Invoking Agno Agent...")
                 
-                # Run agent (sync)
-                response = await asyncio.to_thread(
-                    self.agno_agent.run,
-                    prompt
-                )
-                
-                # Parse response manually since we removed output_schema
-                response_text = response.content
+                response_text = None
+                try:
+                    elapsed_time = time.time() - start_time
+                    remaining_time = 180 - elapsed_time
+                    # Run agent (sync)
+                    # Enforce a timeout on the agent execution itself to prevent infinite loops
+                    # We use a portion of the remaining time, e.g., 60s or remaining - 10s
+                    agent_timeout = min(180, remaining_time - 10) if remaining_time > 10 else 10
+                    
+                    response = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            self.agno_agent.run,
+                            prompt
+                        ),
+                        timeout=agent_timeout
+                    )
+                    response_text = response.content
+                except asyncio.TimeoutError:
+                    logger.error(f"Primary agent timed out after {agent_timeout}s. Trying backup...")
+                    try:
+                        backup_timeout = min(180, remaining_time - 10) if remaining_time > 10 else 10
+                        response = await asyncio.wait_for(
+                            asyncio.to_thread(
+                                self.backup_agno_agent.run,
+                                prompt
+                            ),
+                            timeout=backup_timeout
+                        )
+                        response_text = response.content
+                    except Exception as e2:
+                        logger.error(f"Backup agent failed: {e2}")
+                        continue
+                except Exception as e:
+                    logger.error(f"Primary agent failed: {e}. Trying backup...")
+                    try:
+                        elapsed_time = time.time() - start_time
+                        remaining_time = 180 - elapsed_time
+                        # Use a smaller timeout for backup, or the same remaining time
+                        backup_timeout = min(60, remaining_time - 10)
+                        response = await asyncio.wait_for(
+                            asyncio.to_thread(
+                                self.backup_agno_agent.run,
+                                prompt
+                            ),
+                            timeout=backup_timeout
+                        )
+                        response_text = response.content
+                    except Exception as e2:
+                        logger.error(f"Backup agent failed: {e2}")
+                        continue
+
                 logger.info(f"Agno Result: {response_text}")
                 
                 if not response_text:
@@ -258,8 +343,10 @@ class QuizAgent:
 
                 # Submit
                 submit_url = result_data.get("submit_url")
-                if submit_url and not submit_url.startswith("http"):
-                    submit_url = urljoin(state.current_url, submit_url)
+                if submit_url:
+                    if not submit_url.startswith("http"):
+                        submit_url = urljoin(state.current_url, submit_url)
+                    extracted_submit_url = submit_url # Update tracked URL
                 
                 answer = result_data.get("answer")
                 if not answer:
@@ -300,6 +387,30 @@ class QuizAgent:
                 logger.error(f"Agno Agent failed: {e}")
                 state.last_error = str(e)
         
+        # If all attempts failed, try backup submission
+        logger.warning("All attempts failed or timeout reached. Attempting backup submission...")
+        return await self._submit_backup(state, extracted_submit_url)
+
+    async def _submit_backup(self, state, extracted_submit_url=None):
+        """Submit a default answer to try and proceed."""
+        submit_url = extracted_submit_url if extracted_submit_url else "https://tds-llm-analysis.s-anand.net/submit"
+        payload = {
+            "answer": "0", # Default answer
+            "email": state.email,
+            "secret": state.secret,
+            "url": state.current_url
+        }
+        try:
+            logger.info(f"Submitting backup to {submit_url}: {payload}")
+            response = requests.post(submit_url, json=payload, timeout=30)
+            logger.info(f"Backup Response: {response.status_code} - {response.text}")
+            
+            if response.status_code == 200:
+                res = response.json()
+                if res.get("url"):
+                    return res.get("url")
+        except Exception as e:
+            logger.error(f"Backup submission failed: {e}")
         return None
 
     async def _submit_answer(self, answer, submit_url, state, payload_key="answer", is_last_attempt=False):
@@ -330,6 +441,7 @@ class QuizAgent:
                 res = response.json()
                 if res.get("correct"):
                     logger.info("Correct!")
+                    state.score += 1 # Increment score
                     # Save to history
                     if self.history_manager:
                         self.history_manager.add_entry(
@@ -363,7 +475,7 @@ class QuizAgent:
             logger.error(f"Submission error: {e}")
             return None
 
-    def _build_prompt(self, page_data):
+    def _build_prompt(self, page_data, state):
         links_str = "\n".join([f"- [{l['text']}]({l['href']})" for l in page_data['links']])
         audio_msg = ""
         if page_data['audio_sources']:
@@ -389,6 +501,9 @@ class QuizAgent:
         Console Logs:
         {chr(10).join(page_data.get('console_logs', []))}
         
+        User Email: {state.email}
+        App Secret: {state.secret if state.secret else "Not provided"}
+        
         Your goal is to solve the task on this page.
         
         GUIDELINES:
@@ -398,7 +513,7 @@ class QuizAgent:
             - `execute_python(code)`: Executing Python code for data analysis/math.
             - `transcribe_audio(audio_url)`: Transcribing audio from a given URL.
             - `analyze_image(image_path)`: Analyzing screenshots (default: "screenshot.png").
-            - `search_history(query)`: Search previous quiz questions and answers.
+            - `search_history(query)`: Search previous quiz questions and answers. Use the previous quiz url as the query.
         
         3. **Strategy**:
             - If the task requires finding hidden info, **scrape the linked page** using `scrape_page`.

@@ -36,3 +36,5 @@ class QuizState(BaseModel):
     attempts: int = 0
     max_attempts: int = 3
     last_error: Optional[str] = None
+    score: int = 0
+    total_questions: int = 0

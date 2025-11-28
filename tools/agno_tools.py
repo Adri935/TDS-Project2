@@ -80,8 +80,26 @@ class ScrapingTools(Toolkit):
                     
                     # Capture console logs
                     console_logs = []
+                    # Note: In sync_playwright, handlers are synchronous. 
+                    # We can't await json_value() easily here without running a loop, 
+                    # but sync_playwright objects have sync methods.
                     def console_handler(msg):
-                        console_logs.append(f"[{msg.type}] {msg.text}")
+                        log_entry = f"[{msg.type}] {msg.text}"
+                        if msg.args:
+                            try:
+                                args_data = []
+                                for arg in msg.args:
+                                    try:
+                                        # In sync API, json_value() is synchronous
+                                        val = arg.json_value()
+                                        args_data.append(str(val))
+                                    except:
+                                        args_data.append(str(arg))
+                                if args_data:
+                                    log_entry += f" Full Args: {' '.join(args_data)}"
+                            except Exception:
+                                pass
+                        console_logs.append(log_entry)
                     page.on("console", console_handler)
                     
                     page.goto(url)
@@ -98,6 +116,13 @@ class ScrapingTools(Toolkit):
 
                     # Parse with BS4
                     soup = BeautifulSoup(html_content, 'html.parser')
+                    
+                    # Flatten code blocks to ensure URLs are continuous
+                    for code in soup.find_all('code'):
+                        for br in code.find_all('br'):
+                            br.replace_with('\n')
+                        code.string = code.get_text(separator='', strip=False)
+                        
                     text_content = soup.get_text(separator='\n', strip=True)
 
                     links = []
@@ -251,17 +276,23 @@ class ImageAnalysisTools(Toolkit):
             ]
         )
 
-    def analyze_image(self, image_path: str = "screenshot.png", query: str = "What is in this image?") -> str:
+    def analyze_image(self, image_path: str = None, query: str = "What is in this image?") -> str:
         """
         Analyze an image file using Gemini 2.0 Flash.
         
         Args:
-            image_path: Path to the image file (default: "screenshot.png").
+            image_path: Path to the image file (default: "/tmp/screenshot.png" or "screenshot.png").
             query: Question to ask about the image (default: "What is in this image?").
             
         Returns:
             The analysis result.
         """
+        import base64
+        import os
+        
+        if image_path is None:
+            data_dir = os.getenv("DATA_DIR", ".")
+            image_path = os.path.join(data_dir, "screenshot.png")
         import base64
         import os
         from openai import OpenAI

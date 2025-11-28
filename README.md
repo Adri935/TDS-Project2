@@ -10,6 +10,47 @@ An intelligent AI agent designed to solve data-related quizzes automatically. It
 - **ReAct Agent**: Uses the Agno framework to reason, plan, and execute tools in a loop.
 - **API Interface**: Exposes a FastAPI endpoint to trigger the quiz solver.
 
+## Workflow
+
+The agent follows a structured workflow to solve each quiz question:
+
+```mermaid
+graph TD
+    A[Start Request] --> B[Initialize Agent & Browser];
+    B --> C[Navigate to Quiz URL];
+    C --> D{Page Loaded?};
+    D -- Yes --> E[Scrape Page Content];
+    E --> F[Analyze Content (LLM)];
+    F --> G{Need Tools?};
+    G -- Yes --> H[Execute Tools];
+    H --> H1[Python Code];
+    H --> H2[Transcribe Audio];
+    H --> H3[Analyze Image];
+    H --> H4[Scrape Links];
+    H1 & H2 & H3 & H4 --> F;
+    G -- No --> I[Formulate Answer];
+    I --> J[Submit Answer];
+    J --> K{Correct?};
+    K -- Yes --> L[Next Question URL];
+    L --> C;
+    K -- No --> M[Retry / Move to next URL if any];
+```
+
+1.  **Initialization**: The system receives a request and initializes the Playwright browser and Agno agent.
+2.  **Navigation**: The agent navigates to the current quiz URL.
+3.  **Observation**: The `ScrapingTool` extracts:
+    - Visible text and links.
+    - Audio sources (for transcription).
+    - Console logs (often containing hidden clues).
+    - Screenshots (for visual puzzles).
+4.  **Reasoning & Execution**: The Agno agent uses an LLM (GPT-4o/Gemini) to analyze the observations and decide on actions:
+    - **Math/Data**: Writes and executes Python code.
+    - **Audio**: Transcribes audio files.
+    - **Visuals**: Analyzes screenshots.
+    - **Hidden Info**: Checks console logs or scrapes linked pages.
+5.  **Submission**: The agent submits the answer to the server.
+6.  **Loop**: If correct, it proceeds to the next URL; otherwise, it retries or reports failure.
+
 ## Prerequisites
 
 - Python 3.10+
@@ -25,7 +66,7 @@ An intelligent AI agent designed to solve data-related quizzes automatically. It
 
 2.  **Install dependencies**:
     ```bash
-    uv pip install -r requirements.txt
+    uv sync
     ```
 
 3.  **Install Playwright browsers**:
@@ -77,11 +118,17 @@ curl -X POST http://127.0.0.1:8000/run \
 
 - **`main.py`**: FastAPI entry point. Handles incoming requests and spawns background tasks.
 - **`agent.py`**: Core logic. Defines the `QuizAgent`, manages the browser, and orchestrates the Agno agent.
-- **`tools/agno_tools.py`**: Integration of tools (scraping, sandbox) with the Agno framework.
+- **`tools/`**: Directory containing tool implementations:
+    - `scraping.py`: Playwright-based web scraping.
+    - `agno_tools.py`: Agno tool wrappers.
+    - `file_tools.py`: File operations (e.g., reading PDFs, ZIPs).
+    - `history_tools.py`: History operations (e.g., reading previous questions).
+    - `llm_tools.py`: LLM operations (e.g., generating Python code for complicated data which can access another llm).
+
 - **`sandbox.py`**: Secure environment for executing generated Python code.
 - **`models.py`**: Pydantic models for data validation.
 
-## Development
+## Troubleshooting
 
-- **Verify Scraping**: Run `python verify_scraping.py` to test the scraping tool.
-- **Verify Execution**: Run `python verify_exec.py` to test the code execution sandbox.
+- **Missing Console Logs**: If the agent misses console logs, ensure `ScrapingTool` is handling the navigation (implicit navigation) rather than manual `page.goto` calls.
+- **Timeouts**: The agent has a strict timeout (default 180s per question). Ensure your LLM provider is responsive.

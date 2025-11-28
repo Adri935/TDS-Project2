@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import json
 import logging
@@ -9,28 +10,45 @@ logger = logging.getLogger(__name__)
 class HistoryManager:
     """Manages quiz history using a SQLite database."""
     
-    def __init__(self, db_path: str = "quiz_history.db"):
+    def __init__(self, db_path: str = None):
+        if db_path is None:
+            db_path = os.getenv("QUIZ_DB_PATH", "quiz_history.db")
         self.db_path = db_path
         self._init_db()
 
     def _init_db(self):
         """Initialize the database table if it doesn't exist."""
         try:
-            with sqlite3.connect(self.db_path) as conn:
-                cursor = conn.cursor()
-                cursor.execute("""
-                    CREATE TABLE IF NOT EXISTS quiz_history (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        url TEXT,
-                        question TEXT,
-                        answer TEXT,
-                        reasoning TEXT,
-                        timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-                    )
-                """)
-                conn.commit()
+            self._create_table()
+        except sqlite3.OperationalError as e:
+            if "unable to open database file" in str(e) or "readonly" in str(e):
+                logger.warning(f"Failed to open DB at {self.db_path}. Falling back to /tmp/quiz_history.db")
+                self.db_path = "/tmp/quiz_history.db"
+                try:
+                    self._create_table()
+                except Exception as e2:
+                    logger.warning(f"Failed to open DB at /tmp. Falling back to in-memory DB. History will be ephemeral.")
+                    self.db_path = ":memory:"
+                    self._create_table()
+            else:
+                logger.error(f"Failed to initialize history database: {e}")
         except Exception as e:
             logger.error(f"Failed to initialize history database: {e}")
+
+    def _create_table(self):
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS quiz_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    url TEXT,
+                    question TEXT,
+                    answer TEXT,
+                    reasoning TEXT,
+                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            conn.commit()
 
     def add_entry(self, url: str, question: str, answer: str, reasoning: str = ""):
         """Add a new entry to the history."""
