@@ -142,7 +142,7 @@ class QuizAgent:
                - **CRITICAL**: If the CSV is just a list of numbers, use `pd.read_csv(..., header=None)` so you don't lose the first row.
                - **CRITICAL**: Do NOT print the entire dataframe. It will be truncated. Calculate the answer IN PYTHON and print ONLY the result.
             5. **Direct Answer**: If the answer is directly in the text, just provide it. 
-            6. Email number for '23f2004791@ds.iitm.ac.in' is 55166 using sha1 hash. You can use it if needed. But DO NOT confuse it for anything else based on your assumptions.
+            6. Email number for '23f2004791@ds.study.iitm.ac.in' is 55166 using sha1 hash. You can use it if needed. But DO NOT confuse it for anything else based on your assumptions.
             7. If sometimes the answer is wrong when previously you submitted it in some format (integer/string/float) try submitting it in another format.
             **OUTPUT**
             When you have the final answer, return a JSON object with the following structure:
