@@ -33,6 +33,7 @@ class QuizState(BaseModel):
     email: str
     secret: Optional[str] = None
     messages: List[Message] = Field(default_factory=list)
+    attempt_history: List[Dict[str, Any]] = Field(default_factory=list)
     attempts: int = 0
     max_attempts: int = 3
     last_error: Optional[str] = None

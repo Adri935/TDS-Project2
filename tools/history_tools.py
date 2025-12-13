@@ -13,7 +13,7 @@ class HistoryTools:
         Use this if the current task seems related to a previous one or if you need to recall past information.
         
         Args:
-            query: The search query (keywords).
+            query: The url of the question to search for.
             
         Returns:
             A JSON string containing the matching history entries.

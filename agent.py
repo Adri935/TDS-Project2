@@ -94,7 +94,8 @@ class QuizAgent:
             self.scraping_tools.scrape_page, 
             self.transcription_tools.transcribe_audio, 
             self.image_analysis_tools.analyze_image, 
-            self.history_tools.search_history, 
+            self.history_tools.search_history,
+            self.history_tools.get_recent_history,
             self.execute_javascript.execute_javascript,
             self.file_tools.read_pdf,
             self.file_tools.read_zip,
@@ -142,16 +143,24 @@ class QuizAgent:
                - **CRITICAL**: If the CSV is just a list of numbers, use `pd.read_csv(..., header=None)` so you don't lose the first row.
                - **CRITICAL**: Do NOT print the entire dataframe. It will be truncated. Calculate the answer IN PYTHON and print ONLY the result.
             5. **Direct Answer**: If the answer is directly in the text, just provide it. 
-            6. Email number for '23f2004791@ds.study.iitm.ac.in' is 55166 using sha1 hash. You can use it if needed. But DO NOT confuse it for anything else based on your assumptions.
-            7. If sometimes the answer is wrong when previously you submitted it in some format (integer/string/float) try submitting it in another format.
+            6. **Schema Validation**: If the page mentions a schema file (e.g. tools.json), **YOU MUST SCRAPE IT** using `scrape_page` to derive the correct answer format.
+            7. **Feedback**: Pay attention to the "PREVIOUS ATTEMPTS" section. If you see an error about missing fields, wrong keys, or "Answer must be a JSON object", **CHANGE YOUR ANSWER FORMAT**.
+            8. **CRITICAL**: The answer may not always be a string or a number. It can be a list, a dictionary, or any other data structure. Always read the question carefully and determine the correct answer format.
+            9. Email number for '23f2004791@ds.study.iitm.ac.in' is 55166 using sha1 hash. You can use it if needed. But DO NOT confuse it for anything else based on your assumptions.
+            10. If sometimes the answer is wrong when previously you submitted it in some format (integer/string/float) try submitting it in another format.
             **OUTPUT**
             When you have the final answer, return a JSON object with the following structure:
             {
                 "answer": "the answer value (string, number, float, list, etc.)",
-                "submit_url": "the submission url",
+                "submit_url": "the submission url, remove this field if no url like /submit is available.",
                 "reasoning": "brief explanation"
             }
             If submission url is not available, use https://tds-llm-analysis.s-anand.net/submit to submit.
+            
+            **RESTRICTIONS**
+            - Do not hallucinate tools or parameters.
+            - Do not add extra spaces, newlines, or formatting around the final answer field.
+            - For secret codes, return the code EXACTLY.
             """
     
     async def stop(self):
@@ -200,6 +209,7 @@ class QuizAgent:
                     if next_url:
                         state.current_url = next_url
                         state.attempts = 0
+                        state.attempt_history = []
                     else:
                         logger.info(f"No next URL. Quiz completed. Final Score: {state.score}/{state.total_questions}")
                         state.score = 0 # Reset score
@@ -347,6 +357,9 @@ class QuizAgent:
                     if not submit_url.startswith("http"):
                         submit_url = urljoin(state.current_url, submit_url)
                     extracted_submit_url = submit_url # Update tracked URL
+                else:
+                    submit_url = 'https://tds-llm-analysis.s-anand.net/submit'
+                    extracted_submit_url = 'https://tds-llm-analysis.s-anand.net/submit'
                 
                 answer = result_data.get("answer")
                 if not answer:
@@ -404,6 +417,11 @@ class QuizAgent:
             logger.info(f"Submitting backup to {submit_url}: {payload}")
             response = requests.post(submit_url, json=payload, timeout=30)
             logger.info(f"Backup Response: {response.status_code} - {response.text}")
+
+            if response.status_code == 405:
+                logger.info("Backup submission to submit url failed. Using default URL.")
+                response = requests.post('https://tds-llm-analysis.s-anand.net/submit', json=payload, timeout=30)
+                logger.info(f"Backup Response: {response.status_code} - {response.text}")
             
             if response.status_code == 200:
                 res = response.json()
@@ -437,6 +455,11 @@ class QuizAgent:
                 response = requests.post(submit_url, json=payload, timeout=30)
                 logger.info(f"Retry Response: {response.status_code} - {response.text}")
 
+            if response.status_code == 405:
+                logger.warning("Submission failed with 405 Method Not Allowed. Retrying with default submission url.")
+                submit_url = "https://tds-llm-analysis.s-anand.net/submit"
+                response = requests.post(submit_url, json=payload, timeout=30)
+                logger.info(f"Retry Response: {response.status_code} - {response.text}")
             if response.status_code == 200:
                 res = response.json()
                 if res.get("correct"):
@@ -469,6 +492,11 @@ class QuizAgent:
                         return res.get("url")
                     else:
                         state.last_error = res.get("reason", "Wrong answer")
+                        state.attempt_history.append({
+                            "answer": answer,
+                            "reason": state.last_error,
+                            "delay": res.get("delay", 0)
+                        })
                         return None
             return None
         except Exception as e:
@@ -487,12 +515,19 @@ class QuizAgent:
         
         return f"""
         Current Page URL: {page_data['url']}
+
+        Page Title: {page_data['title']}
         
         Page Content:
         ---
         {page_data['text']}
+        {page_data['text']}
         ---
         {image_msg}
+        
+        PREVIOUS ATTEMPTS (User Errors):
+        {chr(10).join([f"- Attempt {i+1}: Answer='{a['answer']}', Error='{a['reason']}'" for i, a in enumerate(state.attempt_history)]) if state.attempt_history else "No previous attempts."}
+        
         
         Links:
         {links_str}

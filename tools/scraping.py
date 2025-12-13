@@ -97,6 +97,13 @@ class ScrapingTool(BaseTool):
                 # Get HTML content
                 html_content = await self.page.content()
                 soup = BeautifulSoup(html_content, 'html.parser')
+
+                # Get the title
+                title = soup.title
+                if title:
+                    title = title.string
+                else:
+                    title = ""
                 
                 # Flatten code blocks to ensure URLs are continuous
                 for code in soup.find_all('code'):
@@ -140,6 +147,7 @@ class ScrapingTool(BaseTool):
                             audio_sources.append(src)
                 
                 data = {
+                    "title": title,
                     "text": text_content,
                     "links": links,
                     "audio_sources": audio_sources,
